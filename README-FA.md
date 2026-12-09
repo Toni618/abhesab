@@ -261,3 +261,8 @@ npm run build
 GitHub: [github.com/toni618](https://github.com/toni618) · ایمیل: [danialmsj1@gmail.com](mailto:danialmsj1@gmail.com)
 
 © آب‌حساب | ABHESAB AI
+
+
+## مخزن عمومی پروژه
+
+کد منبع پروژه آب‌حساب: https://github.com/Toni618/abhesab
