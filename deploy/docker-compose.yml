@@ -1,0 +1,21 @@
+# ABHESAB AI — deployment for the current SQLite-backed build.
+# Persistent data is stored in the named volume mounted at /app/prisma/data.
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: abhesab-app
+    ports:
+      - "3000:3000"
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      ABHESAB_DATA_DIR: /app/prisma/data
+    volumes:
+      - abhesab_data:/app/prisma/data
+    restart: unless-stopped
+
+volumes:
+  abhesab_data:

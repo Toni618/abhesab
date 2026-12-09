@@ -1,0 +1,439 @@
+// ABHESAB AI — آب‌حساب | Prisma Schema
+// SQLite in sandbox (documented mapping to PostgreSQL + PostGIS in production)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./data/abhesab.db"
+}
+
+// ─── Users & Licensing ───────────────────────────────────────────
+
+model User {
+  id        String   @id @default(cuid())
+  name      String
+  role      String   @default("FARMER") // role is mirrored from the assigned license; SUPER_ADMIN is derived from License.isAdmin
+  email     String?
+  phone     String?
+  isActive  Boolean  @default(false)
+  licenseId String?   @unique
+  license   License? @relation(fields: [licenseId], references: [id])
+  createdAt DateTime @default(now())
+
+  farms        Farm[]
+  chatSessions ChatSession[]
+  auditLogs    AuditLog[]
+  loginLogs    LoginLog[]
+  ownedOrganizations Organization[] @relation("OrganizationOwner")
+  organizationMemberships OrganizationMember[]
+  farmAccesses FarmAccess[]
+  farmActivities FarmActivity[]
+  expertReviews ExpertReview[] @relation("ExpertReviewer")
+  researchProjects ResearchProject[] @relation("ResearchProjectOwner")
+  researchMemberships ResearchProjectMember[]
+  researchDocuments ResearchDocument[]
+}
+
+model License {
+  id           String    @id @default(cuid())
+  code         String    @unique // e.g. ABHESAB-XXXX-XXXX-XXXX
+  status       String    @default("UNUSED") // UNUSED | ACTIVE | SUSPENDED | EXPIRED | REVOKED
+  issuedAt     DateTime  @default(now())
+  expiresAt    DateTime
+  deviceHash   String?   @unique // hash of bound device fingerprint
+  deviceLabel  String?   // human-readable device description
+  activatedAt  DateTime?
+  note         String?
+  role         String    @default("FARMER") // FARMER | AGRONOMIST | FARM_MANAGER | ORG_MANAGER | RESEARCHER; SUPER_ADMIN uses isAdmin
+  isAdmin      Boolean   @default(false)
+  lastUsedAt   DateTime?
+
+  user         User?
+  loginLogs    LoginLog[]
+  activations  LicenseActivation[]
+
+  @@index([status])
+}
+
+model LicenseActivation {
+  id          String   @id @default(cuid())
+  licenseId   String
+  license     License  @relation(fields: [licenseId], references: [id])
+  deviceHash  String
+  deviceLabel String?
+  ip          String?
+  success     Boolean
+  reason      String?
+  createdAt   DateTime @default(now())
+
+  @@index([licenseId, createdAt])
+}
+
+model LoginLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  licenseId String?
+  license   License? @relation(fields: [licenseId], references: [id])
+  ok        Boolean
+  reason    String?
+  ip        String?
+  ua        String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String
+  entity    String?
+  detail    String?   @default("")
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+// ─── Farms & Fields ───────────────────────────────────────────────
+
+model Farm {
+  id        String   @id @default(cuid())
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id])
+  name      String
+  province  String?
+  county    String?
+  createdAt DateTime @default(now())
+  organizationId String?
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  fields   Field[]
+  sessions ChatSession[]
+  accesses FarmAccess[]
+  activities FarmActivity[]
+  expertReviews ExpertReview[]
+
+  @@index([ownerId])
+}
+
+model Field {
+  id          String   @id @default(cuid())
+  farmId      String
+  farm        Farm     @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  name        String
+  cropType    String   @default("UNKNOWN")
+  areaHa      Float
+  polygon     String   // GeoJSON ring: [[lon,lat],...]
+  centroidLat Float
+  centroidLon Float
+  elevationM  Float?
+  createdAt   DateTime @default(now())
+
+  analyses    AnalysisResult[]
+  waterCalcs  WaterCalculation[]
+  predictions CropPrediction[]
+  expertReviews ExpertReview[]
+
+  @@index([farmId])
+}
+
+model CropType {
+  id          String  @id @default(cuid())
+  nameFa      String  @unique
+  nameEn      String
+  kcInitial   Float
+  kcDev       Float
+  kcMid       Float
+  kcLate      Float
+  seasonStart Int // month 1-12
+  seasonEnd   Int
+  lengthInit Int // days
+  lengthDev   Int
+  lengthMid   Int
+  lengthLate  Int
+  ky          Float // FAO-33 yield response factor
+  yMax        Float // attainable yield t/ha (FAO-33 documented)
+  seedCostHa  Float? // default production cost — user editable
+  pricePerTon Float?
+}
+
+// ─── Satellite data cache ─────────────────────────────────────────
+
+model SatelliteScene {
+  id           String   @id @default(cuid())
+  source       String // SENTINEL_2 | SENTINEL_1 | LANDSAT
+  sceneId      String
+  datetime     DateTime
+  cloudCover   Float?
+  centroidLat  Float?
+  centroidLon  Float?
+  bbox         String   // [w,s,e,n]
+  metadataJson String
+  fetchedAt    DateTime @default(now())
+
+  @@unique([source, sceneId])
+  @@index([source, datetime])
+}
+
+model AnalysisResult {
+  id        String   @id @default(cuid())
+  fieldId   String?
+  field     Field?   @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  source    String   @default("SENTINEL_2")
+  sceneId   String
+  datetime  DateTime
+  index     String // NDVI | NDWI | EVI | SAVI | NDMI | MNDWI
+  statsJson String   // {mean,min,max,std,histogram}
+  pngPath   String? // server-side overlay png
+  pixelCount Int    @default(0)
+  cloudPct  Float?
+  createdAt DateTime @default(now())
+
+  @@unique([fieldId, sceneId, index])
+  @@index([fieldId, datetime])
+}
+
+// ─── Weather cache ────────────────────────────────────────────────
+
+model WeatherRecord {
+  id        String   @id @default(cuid())
+  provider  String // OPEN_METEO | NASA_POWER
+  lat       Float
+  lon       Float
+  day       DateTime
+  dataJson  String
+  fetchedAt DateTime @default(now())
+
+  @@unique([provider, lat, lon, day])
+  @@index([provider, lat, lon])
+}
+
+// ─── Water computations ───────────────────────────────────────────
+
+model WaterCalculation {
+  id        String   @id @default(cuid())
+  fieldId   String
+  field     Field    @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  kind      String // ET0_DAILY | ETC_SEASON | IRRIGATION_REQUIREMENT
+  inputsJson String
+  resultJson String
+  createdAt DateTime @default(now())
+
+  @@index([fieldId, createdAt])
+}
+
+model CropPrediction {
+  id        String   @id @default(cuid())
+  fieldId   String
+  field     Field    @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+  kind      String // YIELD_ESTIMATE | CROP_SIGNATURE | STRESS_ALERT
+  resultJson String
+  modelInfo String   // method + metrics + uncertainty note
+  createdAt DateTime @default(now())
+
+  @@index([fieldId, createdAt])
+}
+
+model OptimizationScenario {
+  id        String   @id @default(cuid())
+  userId    String
+  inputsJson String
+  resultJson String
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// ─── AI assistant ────────────────────────────────────────────────
+
+model ChatSession {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  farmId    String?
+  farm      Farm?    @relation(fields: [farmId], references: [id])
+  title     String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now())
+  messages  ChatMessage[]
+
+  @@index([userId])
+}
+
+model ChatMessage {
+  id        String   @id @default(cuid())
+  sessionId String
+  session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  role      String // user | assistant
+  content   String
+  createdAt DateTime @default(now())
+
+  @@index([sessionId, createdAt])
+}
+
+// ─── Data sources registry ───────────────────────────────────────
+
+model DataSource {
+  id         String    @id @default(cuid())
+  key        String    @unique
+  nameFa     String
+  nameEn     String
+  url        String
+  authMode   String // NONE | KEY | OAUTH
+  requiresEnv String  @default("")
+  docsUrl    String?
+  lastCheckAt DateTime?
+  lastStatus String?
+  lastDetail String?
+}
+
+// ─── AI model artifacts (مرحله ۳) ─────────────────────────────────
+
+model ModelArtifact {
+  id          String   @id @default(cuid())
+  kind        String   // NDVI_FORECAST | STRESS_CLASSIFIER
+  version     Int
+  active      Boolean  @default(true)
+  trainedAt   DateTime @default(now())
+  sampleCount Int
+  featureNamesJson String
+  weightsJson      String // {w, b, mu, sd} در مقیاس استانداردشده
+  metricsJson      String // {holdout, cv, classifier, scope}
+  dataScopeJson    String // {fieldCount, sceneCount, dateFrom, dateTo, fieldsNames}
+  honestyFaJson    String
+  createdBy   String?  // userId
+
+  @@index([kind, trainedAt])
+}
+
+
+// ─── Multi-user workspaces, organizations and controlled data sharing ───
+
+model Organization {
+  id          String   @id @default(cuid())
+  name        String
+  description String   @default("")
+  ownerId     String
+  owner       User     @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  members     OrganizationMember[]
+  farms       Farm[]
+  projects    ResearchProject[]
+
+  @@index([ownerId])
+}
+
+model OrganizationMember {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           String       // ORG_MANAGER | FARM_MANAGER | AGRONOMIST | RESEARCHER
+  status         String       @default("ACTIVE") // ACTIVE | SUSPENDED
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, userId])
+  @@index([userId, status])
+}
+
+model FarmAccess {
+  id          String   @id @default(cuid())
+  farmId      String
+  farm        Farm     @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission  String   // VIEW | ANALYZE | COMMENT | MANAGE
+  grantedById String
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+
+  @@unique([farmId, userId])
+  @@index([userId, expiresAt])
+}
+
+
+model FarmActivity {
+  id           String   @id @default(cuid())
+  farmId       String
+  farm         Farm     @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activityType String
+  description  String
+  createdAt    DateTime @default(now())
+
+  @@index([farmId, createdAt])
+}
+
+model ExpertReview {
+  id          String   @id @default(cuid())
+  farmId      String
+  farm        Farm     @relation(fields: [farmId], references: [id], onDelete: Cascade)
+  fieldId     String?
+  field       Field?   @relation(fields: [fieldId], references: [id], onDelete: SetNull)
+  expertId    String
+  expert      User     @relation("ExpertReviewer", fields: [expertId], references: [id], onDelete: Cascade)
+  title       String
+  content     String
+  status      String   @default("SUBMITTED") // SUBMITTED | REVIEWED | CLOSED
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([farmId, createdAt])
+  @@index([expertId, status])
+}
+
+model ResearchProject {
+  id             String       @id @default(cuid())
+  ownerId        String
+  owner          User         @relation("ResearchProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  title          String
+  description    String       @default("")
+  status         String       @default("ACTIVE") // ACTIVE | ARCHIVED
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  members        ResearchProjectMember[]
+  documents      ResearchDocument[]
+
+  @@index([ownerId, status])
+  @@index([organizationId])
+}
+
+model ResearchProjectMember {
+  id        String         @id @default(cuid())
+  projectId String
+  project   ResearchProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      String         @default("VIEWER") // EDITOR | VIEWER
+  createdAt DateTime       @default(now())
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+model ResearchDocument {
+  id           String         @id @default(cuid())
+  projectId    String
+  project      ResearchProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedById String
+  uploadedBy   User           @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+  title        String
+  originalName String
+  storageKey   String         @unique
+  mimeType     String
+  fileSize     Int
+  category     String         @default("GENERAL")
+  createdAt    DateTime       @default(now())
+
+  @@index([projectId, createdAt])
+}
